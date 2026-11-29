@@ -451,6 +451,7 @@ func (s *Server) Handler() http.Handler {
 		s.handleMediaStream(w, r, false)
 	})
 	mux.HandleFunc("POST /api/v1/jobs/{id}/discard", s.handleDiscardJob)
+	mux.HandleFunc("POST /api/v1/jobs/{id}/dismiss", s.handleDismissJob)
 	mux.HandleFunc("POST /api/v1/jobs/{id}/retry", s.handleRetryJob)
 	mux.HandleFunc("GET /api/v1/dashboard/activity", s.handleDashboardActivity)
 	mux.HandleFunc("GET /api/v1/dashboard/stats", s.handleDashboardStats)
@@ -1509,7 +1510,7 @@ func (s *Server) handleListImages(w http.ResponseWriter, r *http.Request, isJobs
 		        i."mediaType", i."durationMs", i."mimeType", i."fileSize", i."width", i."height",
 		        i."sha256", i."googleMediaItemId", i."productUrl", i."uploadStatus"::text,
 		        i."stagingPath", i."uploadedAt", i."errorCode", i."lastError", i."createdAt", i."updatedAt",
-		        g."displayName", %s
+		        g."displayName", g."googleAlbumId", %s
 		 FROM "Image" i
 		 JOIN "LineGroup" g ON g."lineGroupId" = i."lineGroupId"
 		 %s
@@ -1530,7 +1531,7 @@ func (s *Server) handleListImages(w http.ResponseWriter, r *http.Request, isJobs
 		var id, lineGroupID, channelID, lineMessageID, mediaType, uploadStatus string
 		var lineEventTS, createdAt, updatedAt time.Time
 		var durationMs, fileSize, width, height *int
-		var mimeType, sha256, googleMediaItemID, productURL, stagingPath, errorCode, lastError, groupDisplayName *string
+		var mimeType, sha256, googleMediaItemID, productURL, stagingPath, errorCode, lastError, groupDisplayName, googleAlbumID *string
 		var dayNumber *int64
 		var uploadedAt *time.Time
 
@@ -1539,7 +1540,7 @@ func (s *Server) handleListImages(w http.ResponseWriter, r *http.Request, isJobs
 			&mediaType, &durationMs, &mimeType, &fileSize, &width, &height,
 			&sha256, &googleMediaItemID, &productURL, &uploadStatus,
 			&stagingPath, &uploadedAt, &errorCode, &lastError, &createdAt, &updatedAt,
-			&groupDisplayName, &dayNumber,
+			&groupDisplayName, &googleAlbumID, &dayNumber,
 		); err != nil {
 			writeErr(w, err)
 			return
@@ -1565,8 +1566,12 @@ func (s *Server) handleListImages(w http.ResponseWriter, r *http.Request, isJobs
 			"lastError":          lastError,
 			"createdAt":          fmtTime(createdAt),
 			"updatedAt":          fmtTime(updatedAt),
-			"group":              map[string]any{"displayName": groupDisplayName},
-			"hasStaging":         stagingPath != nil && *stagingPath != "",
+			"group": map[string]any{
+				"displayName":   groupDisplayName,
+				"googleAlbumId": googleAlbumID,
+			},
+			"expectedFilename": model.ExpectedFilename(id, mediaType, mimeType),
+			"hasStaging":       stagingPath != nil && *stagingPath != "",
 		}
 		if dayNumber != nil {
 			item["dayNumber"] = *dayNumber
@@ -1904,35 +1909,112 @@ func (s *Server) remoteMedia(ctx context.Context, mediaID, mediaType string, mim
 	return remote, outMime, nil
 }
 
-func (s *Server) handleDiscardJob(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	imageID, err := parseUUID(r.PathValue("id"))
+// ownerStop describes one owner action that ends an image's recovery in UNRECOVERABLE.
+type ownerStop struct {
+	auditAction string
+	lastError   string
+	// check returns a fault when the locked row must not be stopped by this action.
+	check func(state model.State, stagingPath *string, createdAt time.Time) error
+}
+
+// stopImage is the shared owner-stop transaction. It locks the row, applies the action's
+// eligibility check, and moves the row to UNRECOVERABLE with a compare-and-set on the state
+// and staging path it locked. A recorded original gets one DISCARD event, and the action gets
+// one audit row. Nothing here calls Google or touches the filesystem: the worker removes the file
+// after commit. A failed audit or outbox write rolls back the whole action. An ALBUM_REVIEW
+// errorCode survives the stop so album repair can still count the parked row.
+func (s *Server) stopImage(ctx context.Context, imageID string, act ownerStop) error {
+	tx, err := s.DB.Pool.Begin(ctx)
 	if err != nil {
-		writeErr(w, err)
-		return
+		return err
 	}
-	raw, err := readBody(r)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	var b struct {
-		Confirmation string `json:"confirmation"`
-	}
-	if err := json.Unmarshal(raw, &b); err != nil || b.Confirmation != "Discard staged original" {
-		writeErr(w, errBadRequest("Invalid request. Check the submitted values."))
-		return
-	}
+	defer tx.Rollback(ctx)
 
 	var statusStr string
 	var stagingPath *string
 	var createdAt time.Time
-	if err := s.DB.Pool.QueryRow(
+	if err := tx.QueryRow(
 		ctx,
-		`SELECT "uploadStatus"::text, "stagingPath", "createdAt" FROM "Image" WHERE id = $1`,
+		`SELECT "uploadStatus"::text, "stagingPath", "createdAt" FROM "Image" WHERE id = $1 FOR UPDATE`,
 		imageID,
 	).Scan(&statusStr, &stagingPath, &createdAt); err != nil {
+		return err
+	}
+	curState := model.State(statusStr)
+	if err := act.check(curState, stagingPath, createdAt); err != nil {
+		return err
+	}
+	if curState != model.StateUnrecoverable {
+		if err := model.Transition(curState, model.StateUnrecoverable, ""); err != nil {
+			return err
+		}
+	}
+	cmd, err := tx.Exec(
+		ctx,
+		`UPDATE "Image"
+		 SET "uploadStatus" = $1::"UploadState", "stagingPath" = NULL,
+		     "errorCode" = CASE WHEN "errorCode" = 'ALBUM_REVIEW' THEN "errorCode" ELSE NULL END,
+		     "lastError" = $2, "updatedAt" = NOW()
+		 WHERE id = $3 AND "uploadStatus" = $4::"UploadState" AND "stagingPath" IS NOT DISTINCT FROM $5`,
+		string(model.StateUnrecoverable), act.lastError, imageID, string(curState), stagingPath,
+	)
+	if err != nil {
+		return err
+	}
+	if cmd.RowsAffected() == 0 {
+		return errStaleAction()
+	}
+	if stagingPath != nil && *stagingPath != "" {
+		if _, err := tx.Exec(
+			ctx,
+			`INSERT INTO "OutboxEvent" ("id", "eventType", "aggregateId", "payload", "createdAt", "availableAt") VALUES ($1, 'DISCARD', $2, '{}'::jsonb, NOW(), NOW())`,
+			uuid.NewString(), imageID,
+		); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(
+		ctx,
+		`INSERT INTO "AuditLog" ("id", "action", "targetType", "targetId", "metadata", "createdAt") VALUES ($1, $2, 'image', $3, '{}'::jsonb, NOW())`,
+		uuid.NewString(), act.auditAction, imageID,
+	); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// errStaleAction answers 409: the row exists but changed after the owner's view, so nothing was written.
+func errStaleAction() error {
+	return model.NewFault("STALE_ACTION", "This upload changed before the action was applied. Refresh the queue and try again.", false, 0)
+}
+
+// readConfirmation parses the image ID and the exact owner confirmation for a stop action. On
+// failure it writes the error response itself and reports false.
+func readConfirmation(w http.ResponseWriter, r *http.Request, want string) (string, bool) {
+	imageID, err := parseUUID(r.PathValue("id"))
+	if err != nil {
 		writeErr(w, err)
+		return "", false
+	}
+	raw, err := readBody(r)
+	if err != nil {
+		writeErr(w, err)
+		return "", false
+	}
+	var b struct {
+		Confirmation string `json:"confirmation"`
+	}
+	if err := json.Unmarshal(raw, &b); err != nil || b.Confirmation != want {
+		writeErr(w, errBadRequest("Invalid request. Check the submitted values."))
+		return "", false
+	}
+	return imageID, true
+}
+
+func (s *Server) handleDiscardJob(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	imageID, ok := readConfirmation(w, r, "Discard staged original")
+	if !ok {
 		return
 	}
 	policy, err := s.DB.OwnerPolicy(ctx)
@@ -1940,62 +2022,44 @@ func (s *Server) handleDiscardJob(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	curState := model.State(statusStr)
-	allowedDiscard := slices.Contains([]model.State{model.StateFailed, model.StateNeedsReview, model.StateUnrecoverable}, curState)
-	deadline := createdAt.Add(time.Duration(policy.FailedDays) * 24 * time.Hour)
-	if stagingPath == nil || *stagingPath == "" || !allowedDiscard || deadline.After(time.Now()) {
-		writeErr(w, model.NewFault("RETENTION", "Only expired, stopped uploads can be discarded.", false, 0))
+	err = s.stopImage(ctx, imageID, ownerStop{
+		auditAction: "Discard of expired staged original authorized",
+		lastError:   "Owner discarded the expired staged original.",
+		check: func(state model.State, stagingPath *string, createdAt time.Time) error {
+			allowed := slices.Contains([]model.State{model.StateFailed, model.StateNeedsReview, model.StateUnrecoverable}, state)
+			deadline := createdAt.Add(time.Duration(policy.FailedDays) * 24 * time.Hour)
+			if stagingPath == nil || *stagingPath == "" || !allowed || deadline.After(time.Now()) {
+				return model.NewFault("RETENTION", "Only expired, stopped uploads can be discarded.", false, 0)
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		writeErr(w, err)
 		return
 	}
-	next := model.StateUnrecoverable
-	if curState == model.StateNeedsReview {
-		next = model.StateNeedsReview
-	}
-	if curState != next {
-		if err := model.Transition(curState, next, ""); err != nil {
-			writeErr(w, err)
-			return
-		}
-	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
 
-	tx, err := s.DB.Pool.Begin(ctx)
+// handleDismissJob stops an uncertain NEEDS_REVIEW upload at any age. It never deletes from Google,
+// so it does not prove the item is absent there.
+func (s *Server) handleDismissJob(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	imageID, ok := readConfirmation(w, r, "Dismiss uncertain upload")
+	if !ok {
+		return
+	}
+	err := s.stopImage(ctx, imageID, ownerStop{
+		auditAction: "Uncertain upload dismissed",
+		lastError:   "Owner dismissed uncertain upload.",
+		check: func(state model.State, _ *string, _ time.Time) error {
+			if state != model.StateNeedsReview {
+				return model.NewFault("NOT_DISMISSIBLE", "Only uncertain uploads in NEEDS_REVIEW can be dismissed.", false, 0)
+			}
+			return nil
+		},
+	})
 	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	defer tx.Rollback(ctx)
-	cmd, err := tx.Exec(
-		ctx,
-		`UPDATE "Image"
-		 SET "uploadStatus" = $1::"UploadState", "stagingPath" = NULL, "lastError" = 'Owner discarded the expired staged original.', "updatedAt" = NOW()
-		 WHERE id = $2 AND "uploadStatus" = $3::"UploadState" AND "stagingPath" = $4`,
-		string(next), imageID, string(curState), *stagingPath,
-	)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	if cmd.RowsAffected() == 0 {
-		writeErr(w, pgx.ErrNoRows)
-		return
-	}
-	if _, err := tx.Exec(
-		ctx,
-		`INSERT INTO "OutboxEvent" ("id", "eventType", "aggregateId", "payload", "createdAt", "availableAt") VALUES ($1, 'DISCARD', $2, '{}'::jsonb, NOW(), NOW())`,
-		uuid.NewString(), imageID,
-	); err != nil {
-		writeErr(w, err)
-		return
-	}
-	if _, err := tx.Exec(
-		ctx,
-		`INSERT INTO "AuditLog" ("id", "action", "targetType", "targetId", "metadata", "createdAt") VALUES ($1, 'Discard of expired staged original authorized', 'image', $2, '{}'::jsonb, NOW())`,
-		uuid.NewString(), imageID,
-	); err != nil {
-		writeErr(w, err)
-		return
-	}
-	if err := tx.Commit(ctx); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -2285,6 +2349,9 @@ func openAPISpec() map[string]any {
 			},
 			"/api/v1/jobs/{id}/discard": map[string]any{
 				"post": map[string]any{"tags": []string{"jobs"}, "summary": "POST /jobs/:id/discard"},
+			},
+			"/api/v1/jobs/{id}/dismiss": map[string]any{
+				"post": map[string]any{"tags": []string{"jobs"}, "summary": "POST /jobs/:id/dismiss"},
 			},
 			"/api/v1/jobs/{id}/retry": map[string]any{
 				"post": map[string]any{"tags": []string{"jobs"}, "summary": "POST /jobs/:id/retry"},

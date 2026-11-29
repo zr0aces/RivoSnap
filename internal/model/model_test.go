@@ -12,6 +12,25 @@ func TestTransitionRules(t *testing.T) {
 	if err := Transition(StateCreatingMedia, StateSynced, "media-1"); err != nil {
 		t.Fatalf("expected CREATING_MEDIA -> SYNCED with ID to pass: %v", err)
 	}
+	if err := Transition(StateNeedsReview, StateRetryPending, ""); err == nil {
+		t.Fatalf("expected NEEDS_REVIEW -> RETRY_PENDING to fail")
+	}
+	if err := Transition(StateNeedsReview, StateUnrecoverable, ""); err != nil {
+		t.Fatalf("expected NEEDS_REVIEW -> UNRECOVERABLE to pass: %v", err)
+	}
+}
+
+func TestExpectedFilename(t *testing.T) {
+	qt := "video/quicktime"
+	if got := ExpectedFilename("abc", "VIDEO", &qt); got != "line-abc.mov" {
+		t.Fatalf("expected line-abc.mov, got %q", got)
+	}
+	if got := ExpectedFilename("abc", "IMAGE", nil); got != "line-abc.jpg" {
+		t.Fatalf("expected line-abc.jpg, got %q", got)
+	}
+	if got := ExpectedFilename("abc", "VIDEO", nil); got != "line-abc.mp4" {
+		t.Fatalf("expected line-abc.mp4, got %q", got)
+	}
 }
 
 func TestBackoffBounds(t *testing.T) {

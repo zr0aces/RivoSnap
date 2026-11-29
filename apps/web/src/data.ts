@@ -64,7 +64,13 @@ export interface Photo {
   lineEventTimestamp: string;
   mediaType?: "IMAGE" | "VIDEO";
   durationMs?: number | null;
-  group: { displayName: string | null };
+  group: {
+    displayName: string | null;
+    googleAlbumId?: string | null;
+  };
+  // Deterministic Google filename; the owner compares it with the album when reconciling.
+  expectedFilename?: string;
+  googleMediaItemId: string | null;
   uploadStatus: State;
   width: number | null;
   height: number | null;

@@ -62,7 +62,7 @@ var edges = map[State][]State{
 	StateCreatingMedia:   {StateSynced},
 	StateRetryPending:    {StateDownloadPending, StateUploadPending},
 	StateFailed:          {StateRetryPending, StateUnrecoverable},
-	StateNeedsReview:     {StateSynced},
+	StateNeedsReview:     {StateSynced, StateUnrecoverable},
 }
 
 func IsValidState(s string) bool {
@@ -71,6 +71,31 @@ func IsValidState(s string) bool {
 
 func IsTerminal(s State) bool {
 	return slices.Contains(Terminal, s)
+}
+
+// ExpectedFilename is the deterministic Google filename for an image. Upload, reconciliation and
+// the owner's queue inspection all call it, so changing it breaks matching for in-flight uploads.
+func ExpectedFilename(id, mediaType string, mimeType *string) string {
+	ext := ""
+	if mimeType != nil {
+		parts := strings.Split(*mimeType, "/")
+		if len(parts) == 2 {
+			sub := parts[1]
+			if sub == "quicktime" {
+				ext = "mov"
+			} else {
+				ext = sub
+			}
+		}
+	}
+	if ext == "" {
+		if mediaType == "VIDEO" {
+			ext = "mp4"
+		} else {
+			ext = "jpg"
+		}
+	}
+	return "line-" + id + "." + ext
 }
 
 func Transition(a, b State, mediaID string) error {

@@ -4,6 +4,7 @@ Add a link under **Active** when a plan is created; move it to **Completed** whe
 
 ## Active
 
+- [Upload Queue: resolving and inspecting uncertain uploads](2026-11-29-upload-queue-needs-review-actions.md) — Implemented; Go unit and disposable integration tests, typecheck, build and Chromium e2e pass. WebKit e2e not run (missing browser system libraries in this environment), so the plan stays active.
 - [Audit 3 Remediation (AUD3-001 to AUD3-031)](2026-11-23-audit3-remediation.md) — Implemented and uncommitted (35 tasks, two fix rounds, Chromium e2e and Go gates green); stays active until the PR merges and CI passes. WebKit, the first CI run of the new jobs and a real SIGTERM check were not run.
 - [Owner Profile: authenticator app and passkeys](2026-11-23-owner-profile-mfa.md) — Merged in PR #19, unreleased; the physical-device HTTPS smoke check and WebKit e2e remain before release.
 - [Owner MFA review fixes](2026-11-23-owner-mfa-review-fixes.md) — Review findings fixed (failure ordering, test coverage, scope cleanup) and gates green in Chromium; WebKit e2e and the originating plan's smoke check are pending.

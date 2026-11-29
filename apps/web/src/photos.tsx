@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
   ChevronLeft,
@@ -34,6 +34,46 @@ function formatDuration(ms?: number | null) {
   if (!ms || ms <= 0) return "VIDEO";
   const sec = Math.round(ms / 1000);
   return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+}
+
+// The content route serves a staged original, or else the Google item recorded by media ID.
+function hasMedia(p: Photo) {
+  return p.hasStaging || Boolean(p.googleMediaItemId);
+}
+
+// Dismiss applies to any-age uncertain uploads only.
+function canDismiss(p: Photo) {
+  return p.uploadStatus === "NEEDS_REVIEW";
+}
+
+// Mirrors the server's expired-discard rule for stopped rows. Review rows use Dismiss instead.
+function offerDiscard(p: Photo, failedDays: number | undefined) {
+  return (
+    p.hasStaging &&
+    failedDays !== undefined &&
+    ["FAILED", "UNRECOVERABLE"].includes(p.uploadStatus) &&
+    Date.now() - Date.parse(p.createdAt) >= failedDays * 86400000
+  );
+}
+
+function DownloadOriginal({
+  id,
+  filename,
+  style,
+}: {
+  id: string;
+  filename?: string;
+  style?: CSSProperties;
+}) {
+  return (
+    <a
+      href={base + "/images/" + id + "/content"}
+      download={filename ?? true}
+      style={style}
+    >
+      Download original
+    </a>
+  );
 }
 
 function Lightbox({
@@ -98,7 +138,13 @@ function Lightbox({
           </Button>
         </div>
       </div>
-      {p.mediaType === "VIDEO" ? (
+      {!hasMedia(p) ? (
+        <div className="empty" style={{ margin: "24px 0" }}>
+          <ImageIcon size={28} />
+          <h2>Media unavailable</h2>
+          <p>No staged original or Google Photos item is recorded.</p>
+        </div>
+      ) : p.mediaType === "VIDEO" ? (
         <video
           controls
           playsInline
@@ -119,6 +165,9 @@ function Lightbox({
           <span className="mono" style={{ fontSize: "0.74rem", opacity: 0.7 }}>
             ← → navigate · Esc close
           </span>
+          {p.hasStaging && (
+            <DownloadOriginal id={p.id} filename={p.expectedFilename} />
+          )}
           {p.productUrl?.startsWith("https://photos.google.com/") && (
             <a href={p.productUrl} target="_blank" rel="noreferrer">
               Open in Google Photos ↗
@@ -137,7 +186,10 @@ export function Library({ jobs = false }: { jobs?: boolean }) {
     [filtersOpen, setFiltersOpen] = useState(false),
     // The viewer follows the photo, not its position: a refresh can move the list under it.
     [selectedId, setSelectedId] = useState<string | null>(null),
-    [confirmDiscard, setConfirmDiscard] = useState<string | null>(null);
+    [confirmAction, setConfirmAction] = useState<{
+      id: string;
+      kind: "discard" | "dismiss";
+    } | null>(null);
   const prefs = query<Settings>("/settings"),
     action = useAction(),
     groups = query<Group[]>("/groups"),
@@ -161,11 +213,24 @@ export function Library({ jobs = false }: { jobs?: boolean }) {
     sp.get("to") && "Through " + sp.get("to"),
   ].filter(Boolean);
   const d = q.data;
+  const failedDays = prefs.data?.failedDays;
   const index = d ? d.items.findIndex((p) => p.id === selectedId) : -1;
   // Once the list has loaded without the open photo, forget it, so a later refresh cannot reopen the viewer.
   useEffect(() => {
     if (d && selectedId && !d.items.some((p) => p.id === selectedId)) setSelectedId(null);
   }, [d, selectedId]);
+  // A pending confirmation stays bound to its row and action. Drop it when the row
+  // leaves the refreshed list or no longer qualifies, so it cannot be confirmed late.
+  useEffect(() => {
+    if (!confirmAction) return;
+    const row = d?.items.find((p) => p.id === confirmAction.id);
+    const eligible =
+      row !== undefined &&
+      (confirmAction.kind === "dismiss"
+        ? canDismiss(row)
+        : offerDiscard(row, failedDays));
+    if (!eligible) setConfirmAction(null);
+  }, [d, confirmAction, failedDays]);
   // The same filters, on the last page that exists.
   const lastPageParams = new URLSearchParams(sp);
   lastPageParams.set(
@@ -297,23 +362,42 @@ export function Library({ jobs = false }: { jobs?: boolean }) {
                   ...p.group,
                   lineGroupId: p.lineGroupId,
                 });
-                const canDiscard =
-                  p.hasStaging &&
-                  prefs.data &&
-                  ["FAILED", "UNRECOVERABLE", "NEEDS_REVIEW"].includes(
-                    p.uploadStatus,
-                  ) &&
-                  Date.now() - Date.parse(p.createdAt) >=
-                    prefs.data.failedDays * 86400000;
 
                 return jobs ? (
                   <article className="queueRow" key={p.id}>
-                    <img
-                      className="queueThumb"
-                      loading="lazy"
-                      src={base + "/images/" + p.id + "/thumbnail?size=640"}
-                      alt=""
-                    />
+                    {!hasMedia(p) ? (
+                      <div
+                        className="queueThumb"
+                        role="img"
+                        aria-label={"Media unavailable for " + groupName + " " + (p.expectedFilename || p.id)}
+                        style={{
+                          display: "grid",
+                          placeItems: "center",
+                          opacity: 0.6,
+                        }}
+                      >
+                        <ImageIcon size={20} />
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedId(p.id)}
+                        aria-label={"Preview " + groupName + " " + (p.expectedFilename || p.id)}
+                        style={{
+                          padding: 0,
+                          border: 0,
+                          background: "none",
+                          cursor: "pointer",
+                        }}
+                      >
+                        <img
+                          className="queueThumb"
+                          loading="lazy"
+                          src={base + "/images/" + p.id + "/thumbnail?size=640"}
+                          alt=""
+                        />
+                      </button>
+                    )}
                     <div className="queueSummary" style={{ minWidth: 0 }}>
                       <div
                         style={{
@@ -347,6 +431,23 @@ export function Library({ jobs = false }: { jobs?: boolean }) {
                           {p.lastError}
                         </p>
                       )}
+                      {p.uploadStatus === "NEEDS_REVIEW" && (
+                        <p
+                          className="mono"
+                          style={{
+                            margin: "4px 0 0",
+                            fontSize: "0.78rem",
+                            opacity: 0.8,
+                          }}
+                        >
+                          {p.group.googleAlbumId
+                            ? `Album ID: ${p.group.googleAlbumId}`
+                            : "No album is currently mapped"}
+                          {p.expectedFilename
+                            ? ` · Expected file: ${p.expectedFilename}`
+                            : ""}
+                        </p>
+                      )}
                     </div>
                     <div className="queueActions">
                       {["FAILED", "NEEDS_REVIEW"].includes(p.uploadStatus) && (
@@ -363,15 +464,81 @@ export function Library({ jobs = false }: { jobs?: boolean }) {
                             : "Retry upload"}
                         </Button>
                       )}
-                      {canDiscard &&
-                        (confirmDiscard === p.id ? (
+                      {canDismiss(p) &&
+                        (confirmAction?.id === p.id &&
+                        confirmAction.kind === "dismiss" ? (
+                          <div
+                            style={{
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: 6,
+                            }}
+                          >
+                            <small style={{ fontSize: "0.78rem" }}>
+                              Stops future reconciliation, permanently discards
+                              any staged original, and does not delete anything
+                              from Google.
+                            </small>
+                            <div
+                              style={{
+                                display: "flex",
+                                gap: 8,
+                                flexWrap: "wrap",
+                                alignItems: "center",
+                              }}
+                            >
+                              {p.hasStaging && (
+                                <DownloadOriginal
+                                  id={p.id}
+                                  filename={p.expectedFilename}
+                                  style={{ fontSize: "0.84rem" }}
+                                />
+                              )}
+                              <Button
+                                variant="secondary"
+                                className="danger"
+                                disabled={action.busy}
+                                onClick={() => {
+                                  setConfirmAction(null);
+                                  void action.run(() =>
+                                    api("/jobs/" + p.id + "/dismiss", "POST", {
+                                      confirmation: "Dismiss uncertain upload",
+                                    }),
+                                  );
+                                }}
+                              >
+                                Confirm dismiss
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                disabled={action.busy}
+                                onClick={() => setConfirmAction(null)}
+                              >
+                                Cancel
+                              </Button>
+                            </div>
+                          </div>
+                        ) : (
+                          <Button
+                            variant="ghost"
+                            disabled={action.busy}
+                            onClick={() =>
+                              setConfirmAction({ id: p.id, kind: "dismiss" })
+                            }
+                          >
+                            Dismiss
+                          </Button>
+                        ))}
+                      {offerDiscard(p, failedDays) &&
+                        (confirmAction?.id === p.id &&
+                        confirmAction.kind === "discard" ? (
                           <>
                             <Button
                               variant="secondary"
                               className="danger"
                               disabled={action.busy}
                               onClick={() => {
-                                setConfirmDiscard(null);
+                                setConfirmAction(null);
                                 void action.run(() =>
                                   api("/jobs/" + p.id + "/discard", "POST", {
                                     confirmation: "Discard staged original",
@@ -384,7 +551,7 @@ export function Library({ jobs = false }: { jobs?: boolean }) {
                             <Button
                               variant="ghost"
                               disabled={action.busy}
-                              onClick={() => setConfirmDiscard(null)}
+                              onClick={() => setConfirmAction(null)}
                             >
                               Cancel
                             </Button>
@@ -393,7 +560,9 @@ export function Library({ jobs = false }: { jobs?: boolean }) {
                           <Button
                             variant="ghost"
                             disabled={action.busy}
-                            onClick={() => setConfirmDiscard(p.id)}
+                            onClick={() =>
+                              setConfirmAction({ id: p.id, kind: "discard" })
+                            }
                           >
                             Discard expired original
                           </Button>

@@ -41,6 +41,8 @@ function photo(g: Group, id: string): Photo {
     errorCode: null,
     sha256: null,
     productUrl: null,
+    // Synced photos are served from Google by media ID, so the viewer has media to show.
+    googleMediaItemId: `item-${id}`,
   };
 }
 
