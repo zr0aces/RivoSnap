@@ -21,6 +21,7 @@ import {
   bytes,
   base,
   name,
+  needAttention,
   type Group,
   type Stats,
   type Settings as Prefs,
@@ -106,14 +107,15 @@ export function Dashboard() {
         title="Dashboard"
         sub="Collection activity across your authorized LINE groups."
       />
-      {(d.diskPressure || d.warnings > 0 || d.failed > 0) && (
+      {(d.diskPressure || d.warnings > 0 || d.attention > 0) && (
         <div className="warning" role="alert">
           <span>
             {d.diskPressure ? "Low disk space. Ingestion is paused. " : ""}
             {d.warnings > 0 &&
               d.warnings +
                 " staged images are approaching or past review deadlines. Originals have been retained. "}
-            {d.failed > 0 && d.failed + " items need attention."}
+            {d.attention > 0 &&
+              `${needAttention(d.attention, "item")}.`}
           </span>
           <Link to="/jobs">Review queue →</Link>
         </div>
@@ -133,12 +135,15 @@ export function Dashboard() {
         <div className="railNode">
           <div className="railHead">
             <span>2 · Local Staging</span>
-            {d.failed > 0 ? <TriangleAlert size={16} /> : <Clock size={16} />}
+            {d.attention > 0 ? <TriangleAlert size={16} /> : <Clock size={16} />}
           </div>
           <strong>{d.pending}</strong>
           <div className="railMeta">
             <span>
-              {d.failed > 0 ? `${d.failed} need attention` : "In progress"}
+              {d.attention > 0
+                ? needAttention(d.attention)
+                : "In progress"}
+              {d.stopped > 0 && ` · ${d.stopped} stopped`}
             </span>
             <Link to="/jobs">Queue →</Link>
           </div>

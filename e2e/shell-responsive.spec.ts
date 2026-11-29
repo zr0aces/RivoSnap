@@ -201,18 +201,21 @@ test("More dot and sheet status reflect queue and health states", async ({
   await page.setViewportSize({ width: 320, height: 568 });
 
   const setupRoutes = async (opts: {
-    stats: { failed: number; pending: number };
+    stats: { attention: number; stopped?: number; pending: number };
     health?: Record<string, string | boolean>;
     healthStatus?: number;
     healthDelayMs?: number;
   }) => {
+    const stopped = opts.stats.stopped ?? 0;
     await page.unrouteAll({ behavior: "ignoreErrors" });
     await mockApi(page, normal);
     await page.route("**/api/v1/dashboard/stats", (r) =>
       r.fulfill({
         json: {
           ...normal.stats,
-          failed: opts.stats.failed,
+          failed: opts.stats.attention + stopped,
+          attention: opts.stats.attention,
+          stopped,
           pending: opts.stats.pending,
         },
       }),
@@ -237,24 +240,25 @@ test("More dot and sheet status reflect queue and health states", async ({
   };
 
   // 1. Healthy idle -> no dot
-  await setupRoutes({ stats: { failed: 0, pending: 0 } });
+  await setupRoutes({ stats: { attention: 0, pending: 0 } });
   await page.goto("/");
   await expect(page.locator(".mobileNavDot")).toHaveCount(0);
 
-  // 2. Pending-only -> dot + "2 pending"
-  await setupRoutes({ stats: { failed: 0, pending: 2 } });
+  // 2. Pending-only -> no dot + "2 in progress"
+  await setupRoutes({ stats: { attention: 0, pending: 2 } });
+  await page.goto("/");
+  await expect(page.locator(".mobileNavDot")).toHaveCount(0);
+  await expect(page.locator("#more-nav-status")).toHaveText("Upload queue: 2 in progress");
+
+  // 3. Attention + pending -> dot + "1 needs attention, 2 in progress"
+  await setupRoutes({ stats: { attention: 1, pending: 2 } });
   await page.goto("/");
   await expect(page.locator(".mobileNavDot")).toHaveCount(1);
-  await expect(page.locator("#more-nav-status")).toHaveText("Upload queue: 2 pending");
-
-  // 3. Failed + pending -> "1 failed, 2 pending"
-  await setupRoutes({ stats: { failed: 1, pending: 2 } });
-  await page.goto("/");
-  await expect(page.locator("#more-nav-status")).toContainText("1 failed, 2 pending");
+  await expect(page.locator("#more-nav-status")).toContainText("1 needs attention, 2 in progress");
 
   // 4. Degraded health + idle queue -> dot + "Needs attention"
   await setupRoutes({
-    stats: { failed: 0, pending: 0 },
+    stats: { attention: 0, pending: 0 },
     health: { database: "Online", redis: "PONG", worker: "Heartbeat missing", diskPressure: false },
   });
   await page.goto("/");
@@ -262,13 +266,13 @@ test("More dot and sheet status reflect queue and health states", async ({
   await expect(page.locator("#more-nav-status")).toHaveText("System health: Needs attention");
 
   // 5. Loading health while queue is known -> preserves queue text + "Checking…"
-  await setupRoutes({ stats: { failed: 0, pending: 2 }, healthDelayMs: 600 });
+  await setupRoutes({ stats: { attention: 0, pending: 2 }, healthDelayMs: 600 });
   await page.goto("/");
-  await expect(page.locator("#more-nav-status")).toContainText("Upload queue: 2 pending");
+  await expect(page.locator("#more-nav-status")).toContainText("Upload queue: 2 in progress");
   await expect(page.locator("#more-nav-status")).toContainText("System health: Checking…");
 
   // 6. Failed health -> "Unavailable" + dot
-  await setupRoutes({ stats: { failed: 0, pending: 0 }, healthStatus: 503 });
+  await setupRoutes({ stats: { attention: 0, pending: 0 }, healthStatus: 503 });
   await page.goto("/");
   await expect(page.locator(".mobileNavDot")).toHaveCount(1);
   await expect(page.locator("#more-nav-status")).toHaveText("System health: Unavailable");

@@ -56,6 +56,11 @@ function offerDiscard(p: Photo, failedDays: number | undefined) {
   );
 }
 
+// Stopped rows have no available recovery or discard action.
+function isStopped(p: Photo, failedDays: number | undefined) {
+  return p.uploadStatus === "UNRECOVERABLE" && !offerDiscard(p, failedDays);
+}
+
 function DownloadOriginal({
   id,
   filename,
@@ -362,11 +367,13 @@ export function Library({ jobs = false }: { jobs?: boolean }) {
                   ...p.group,
                   lineGroupId: p.lineGroupId,
                 });
+                const stopped = isStopped(p, failedDays);
 
                 return jobs ? (
                   <article
-                    className="queueRow"
+                    className={"queueRow" + (stopped ? " stopped" : "")}
                     data-status={p.uploadStatus}
+                    data-stopped={stopped || undefined}
                     key={p.id}
                   >
                     {!hasMedia(p) ? (
@@ -394,8 +401,13 @@ export function Library({ jobs = false }: { jobs?: boolean }) {
                     )}
                     <div className="queueSummary" style={{ minWidth: 0 }}>
                       <div className="queueMeta">
-                        <span className={"pill " + statusTone(p.uploadStatus)}>
-                          {p.uploadStatus}
+                        <span
+                          className={
+                            "pill" +
+                            (stopped ? "" : " " + statusTone(p.uploadStatus))
+                          }
+                        >
+                          {stopped ? "Stopped" : p.uploadStatus}
                         </span>
                         <b>{groupName}</b>
                         <time className="mono">

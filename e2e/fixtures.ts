@@ -74,6 +74,8 @@ function dataset(stressed: boolean) {
     total: stressed ? 12004 : 4,
     synced: 3,
     failed: 1,
+    attention: 1,
+    stopped: 0,
     pending: 1,
     groups: groups.length,
     google: "CONNECTED",

@@ -23,6 +23,8 @@ The owner has two actions that end an uncertain or stopped upload as UNRECOVERAB
 
 Both answer 404 only for a missing ID, 400 for a malformed ID or wrong confirmation, and 409 for an ineligible or stale row. Both record the owner-action explanation in `lastError` and clear `errorCode`, except `ALBUM_REVIEW`, which stays so album repair can still count the parked row. Other stale lookup errors are not presented as the current reason.
 
+`/api/v1/dashboard/stats` splits `failed` (`FAILED`, `NEEDS_REVIEW`, `UNRECOVERABLE`) into `attention` and `stopped` (`attention + stopped == failed`). `attention` counts rows the owner can act on now (`FAILED`, `NEEDS_REVIEW`, plus `UNRECOVERABLE` rows that still hold a `stagingPath` past the `failedDays` discard deadline); `stopped` counts all other `UNRECOVERABLE` rows. The dashboard alert banner, Local Staging attention count, and Upload queue nav badge/mobile dot use `attention` so resolving the last item clears them. Stopped queue rows stay in the list in time order, muted with a neutral "Stopped" pill and no actions.
+
 Thumbnail cache expires by last-touch age (default 30 days). Remote content is fetched by media ID after cache expiry. Abandoned partial files expire after a day.
 
 Low disk rejects new eligible webhooks with a retryable response instead of acknowledging lost images. Check reserve again at download; allow space for the maximum next file. Free-space checks cannot reserve capacity against other writers. Isolate and monitor the volumes.
