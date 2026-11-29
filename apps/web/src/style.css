@@ -923,8 +923,54 @@ code {
   padding: 14px 16px;
   display: grid;
   grid-template-columns: 56px minmax(0, 1fr) minmax(0, auto);
-  gap: 14px;
+  gap: 12px 14px;
   align-items: center;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.queueRow[data-status="NEEDS_REVIEW"] {
+  border-left: 3px solid var(--signal-warn);
+}
+
+.queueRow[data-status="FAILED"],
+.queueRow[data-status="UNRECOVERABLE"] {
+  border-left: 3px solid var(--signal-err);
+}
+
+.queueThumbBtn {
+  padding: 0;
+  border: 0;
+  background: none;
+  border-radius: 6px;
+  overflow: hidden;
+  cursor: pointer;
+  display: block;
+  width: 56px;
+  height: 56px;
+}
+
+.queueThumbBtn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.queueThumbBtn .queueThumb {
+  transition: transform 160ms ease;
+}
+
+.queueThumbBtn:hover .queueThumb {
+  transform: scale(1.05);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .queueRow,
+  .queueThumbBtn .queueThumb {
+    transition: none;
+  }
+
+  .queueThumbBtn:hover .queueThumb {
+    transform: none;
+  }
 }
 
 .queueThumb {
@@ -938,11 +984,88 @@ code {
   color: var(--ink-muted);
 }
 
+.queueThumbUnavailable {
+  border: 1px dashed var(--input-border);
+}
+
+.queueMeta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.queueMeta time {
+  font-size: 0.8rem;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.queueIssue {
+  margin: 6px 0 0;
+  font-size: 0.86rem;
+  color: var(--ink);
+}
+
+.queueIssueCode {
+  margin-right: 6px;
+  font-weight: 600;
+  color: var(--signal-err-ink);
+}
+
+.queueInspect {
+  margin: 8px 0 0;
+  padding: 6px 10px;
+  border-radius: 7px;
+  background: var(--surface-sunken);
+  border: 1px solid var(--line);
+  font-size: 0.78rem;
+  color: var(--ink-nav);
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  max-width: 100%;
+}
+
 .queueActions {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.queueConfirm {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--signal-err-bg);
+  border: 1px solid color-mix(in srgb, var(--signal-err) 22%, var(--line));
+  color: var(--signal-err-ink);
+}
+
+.queueConfirm p {
+  margin: 0;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  flex: 1 1 260px;
+}
+
+.queueConfirmActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.queueConfirmActions a {
+  font-size: 0.84rem;
+  font-weight: 500;
+  color: var(--brand-link);
 }
 
 /* Settings & Health */

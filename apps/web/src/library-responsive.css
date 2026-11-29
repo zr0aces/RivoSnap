@@ -67,7 +67,8 @@
   }
 
   .queueRow .queueActions,
-  .queueRow .queueIssue {
+  .queueRow .queueIssue,
+  .queueRow .queueInspect {
     grid-column: 1 / -1;
   }
 

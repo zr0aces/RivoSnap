@@ -364,31 +364,25 @@ export function Library({ jobs = false }: { jobs?: boolean }) {
                 });
 
                 return jobs ? (
-                  <article className="queueRow" key={p.id}>
+                  <article
+                    className="queueRow"
+                    data-status={p.uploadStatus}
+                    key={p.id}
+                  >
                     {!hasMedia(p) ? (
                       <div
-                        className="queueThumb"
+                        className="queueThumb queueThumbUnavailable"
                         role="img"
                         aria-label={"Media unavailable for " + groupName + " " + (p.expectedFilename || p.id)}
-                        style={{
-                          display: "grid",
-                          placeItems: "center",
-                          opacity: 0.6,
-                        }}
                       >
                         <ImageIcon size={20} />
                       </div>
                     ) : (
                       <button
                         type="button"
+                        className="queueThumbBtn"
                         onClick={() => setSelectedId(p.id)}
                         aria-label={"Preview " + groupName + " " + (p.expectedFilename || p.id)}
-                        style={{
-                          padding: 0,
-                          border: 0,
-                          background: "none",
-                          cursor: "pointer",
-                        }}
                       >
                         <img
                           className="queueThumb"
@@ -399,14 +393,7 @@ export function Library({ jobs = false }: { jobs?: boolean }) {
                       </button>
                     )}
                     <div className="queueSummary" style={{ minWidth: 0 }}>
-                      <div
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 8,
-                          flexWrap: "wrap",
-                        }}
-                      >
+                      <div className="queueMeta">
                         <span className={"pill " + statusTone(p.uploadStatus)}>
                           {p.uploadStatus}
                         </span>
@@ -416,15 +403,9 @@ export function Library({ jobs = false }: { jobs?: boolean }) {
                         </time>
                       </div>
                       {(p.errorCode || p.lastError) && (
-                        <p
-                          className="queueIssue"
-                          style={{ margin: "6px 0 0", fontSize: "0.86rem" }}
-                        >
+                        <p className="queueIssue">
                           {p.errorCode && (
-                            <span
-                              className="mono"
-                              style={{ marginRight: 6, fontWeight: 600 }}
-                            >
+                            <span className="mono queueIssueCode">
                               [{p.errorCode}]
                             </span>
                           )}
@@ -432,20 +413,15 @@ export function Library({ jobs = false }: { jobs?: boolean }) {
                         </p>
                       )}
                       {p.uploadStatus === "NEEDS_REVIEW" && (
-                        <p
-                          className="mono"
-                          style={{
-                            margin: "4px 0 0",
-                            fontSize: "0.78rem",
-                            opacity: 0.8,
-                          }}
-                        >
-                          {p.group.googleAlbumId
-                            ? `Album ID: ${p.group.googleAlbumId}`
-                            : "No album is currently mapped"}
-                          {p.expectedFilename
-                            ? ` · Expected file: ${p.expectedFilename}`
-                            : ""}
+                        <p className="mono queueInspect">
+                          <span>
+                            {p.group.googleAlbumId
+                              ? `Album ID: ${p.group.googleAlbumId}`
+                              : "No album is currently mapped"}
+                          </span>
+                          {p.expectedFilename && (
+                            <span>Expected file: {p.expectedFilename}</span>
+                          )}
                         </p>
                       )}
                     </div>
@@ -465,60 +441,10 @@ export function Library({ jobs = false }: { jobs?: boolean }) {
                         </Button>
                       )}
                       {canDismiss(p) &&
-                        (confirmAction?.id === p.id &&
-                        confirmAction.kind === "dismiss" ? (
-                          <div
-                            style={{
-                              display: "flex",
-                              flexDirection: "column",
-                              gap: 6,
-                            }}
-                          >
-                            <small style={{ fontSize: "0.78rem" }}>
-                              Stops future reconciliation, permanently discards
-                              any staged original, and does not delete anything
-                              from Google.
-                            </small>
-                            <div
-                              style={{
-                                display: "flex",
-                                gap: 8,
-                                flexWrap: "wrap",
-                                alignItems: "center",
-                              }}
-                            >
-                              {p.hasStaging && (
-                                <DownloadOriginal
-                                  id={p.id}
-                                  filename={p.expectedFilename}
-                                  style={{ fontSize: "0.84rem" }}
-                                />
-                              )}
-                              <Button
-                                variant="secondary"
-                                className="danger"
-                                disabled={action.busy}
-                                onClick={() => {
-                                  setConfirmAction(null);
-                                  void action.run(() =>
-                                    api("/jobs/" + p.id + "/dismiss", "POST", {
-                                      confirmation: "Dismiss uncertain upload",
-                                    }),
-                                  );
-                                }}
-                              >
-                                Confirm dismiss
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                disabled={action.busy}
-                                onClick={() => setConfirmAction(null)}
-                              >
-                                Cancel
-                              </Button>
-                            </div>
-                          </div>
-                        ) : (
+                        !(
+                          confirmAction?.id === p.id &&
+                          confirmAction.kind === "dismiss"
+                        ) && (
                           <Button
                             variant="ghost"
                             disabled={action.busy}
@@ -528,11 +454,73 @@ export function Library({ jobs = false }: { jobs?: boolean }) {
                           >
                             Dismiss
                           </Button>
-                        ))}
+                        )}
                       {offerDiscard(p, failedDays) &&
-                        (confirmAction?.id === p.id &&
-                        confirmAction.kind === "discard" ? (
-                          <>
+                        !(
+                          confirmAction?.id === p.id &&
+                          confirmAction.kind === "discard"
+                        ) && (
+                          <Button
+                            variant="ghost"
+                            disabled={action.busy}
+                            onClick={() =>
+                              setConfirmAction({ id: p.id, kind: "discard" })
+                            }
+                          >
+                            Discard expired original
+                          </Button>
+                        )}
+                    </div>
+                    {canDismiss(p) &&
+                      confirmAction?.id === p.id &&
+                      confirmAction.kind === "dismiss" && (
+                        <div className="queueConfirm">
+                          <p>
+                            Stops future reconciliation, permanently discards
+                            any staged original, and does not delete anything
+                            from Google.
+                          </p>
+                          <div className="queueConfirmActions">
+                            {p.hasStaging && (
+                              <DownloadOriginal
+                                id={p.id}
+                                filename={p.expectedFilename}
+                              />
+                            )}
+                            <Button
+                              variant="secondary"
+                              className="danger"
+                              disabled={action.busy}
+                              onClick={() => {
+                                setConfirmAction(null);
+                                void action.run(() =>
+                                  api("/jobs/" + p.id + "/dismiss", "POST", {
+                                    confirmation: "Dismiss uncertain upload",
+                                  }),
+                                );
+                              }}
+                            >
+                              Confirm dismiss
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              disabled={action.busy}
+                              onClick={() => setConfirmAction(null)}
+                            >
+                              Cancel
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+                    {offerDiscard(p, failedDays) &&
+                      confirmAction?.id === p.id &&
+                      confirmAction.kind === "discard" && (
+                        <div className="queueConfirm">
+                          <p>
+                            Permanently deletes the expired staged original from
+                            disk.
+                          </p>
+                          <div className="queueConfirmActions">
                             <Button
                               variant="secondary"
                               className="danger"
@@ -555,19 +543,9 @@ export function Library({ jobs = false }: { jobs?: boolean }) {
                             >
                               Cancel
                             </Button>
-                          </>
-                        ) : (
-                          <Button
-                            variant="ghost"
-                            disabled={action.busy}
-                            onClick={() =>
-                              setConfirmAction({ id: p.id, kind: "discard" })
-                            }
-                          >
-                            Discard expired original
-                          </Button>
-                        ))}
-                    </div>
+                          </div>
+                        </div>
+                      )}
                   </article>
                 ) : (
                   <button
