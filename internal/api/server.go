@@ -2143,8 +2143,10 @@ func (s *Server) handleDashboardStats(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	var total, synced, failed, pending, groups, warnings int
-	warnCutoff := time.Now().UTC().Add(-time.Duration(policy.FailedDays-1) * 24 * time.Hour)
+	var total, synced, failed, pending, groups, warnings, attention, stopped int
+	now := time.Now().UTC()
+	warnCutoff := now.Add(-time.Duration(policy.FailedDays-1) * 24 * time.Hour)
+	discardCutoff := now.Add(-time.Duration(policy.FailedDays) * 24 * time.Hour)
 	if err := s.DB.Pool.QueryRow(
 		ctx,
 		`SELECT
@@ -2152,11 +2154,13 @@ func (s *Server) handleDashboardStats(w http.ResponseWriter, r *http.Request) {
 		   COUNT(*) FILTER (WHERE "uploadStatus" = 'SYNCED'::"UploadState"),
 		   COUNT(*) FILTER (WHERE "uploadStatus" IN ('FAILED'::"UploadState", 'NEEDS_REVIEW'::"UploadState", 'UNRECOVERABLE'::"UploadState")),
 		   COUNT(*) FILTER (WHERE "uploadStatus" NOT IN ('SYNCED'::"UploadState", 'NEEDS_REVIEW'::"UploadState", 'FAILED'::"UploadState", 'UNRECOVERABLE'::"UploadState")),
-		   COUNT(*) FILTER (WHERE "uploadStatus" <> 'SYNCED'::"UploadState" AND "stagingPath" IS NOT NULL AND "createdAt" <= $1),
+		   COUNT(*) FILTER (WHERE "uploadStatus" <> 'SYNCED'::"UploadState" AND COALESCE("stagingPath", '') <> '' AND "createdAt" <= $1),
+		   COUNT(*) FILTER (WHERE "uploadStatus" IN ('FAILED'::"UploadState", 'NEEDS_REVIEW'::"UploadState") OR ("uploadStatus" = 'UNRECOVERABLE'::"UploadState" AND COALESCE("stagingPath", '') <> '' AND "createdAt" <= $2)),
+		   COUNT(*) FILTER (WHERE "uploadStatus" = 'UNRECOVERABLE'::"UploadState" AND NOT (COALESCE("stagingPath", '') <> '' AND "createdAt" <= $2)),
 		   (SELECT COUNT(*) FROM "LineGroup" WHERE "enabled" = true)
 		 FROM "Image"`,
-		warnCutoff,
-	).Scan(&total, &synced, &failed, &pending, &warnings, &groups); err != nil {
+		warnCutoff, discardCutoff,
+	).Scan(&total, &synced, &failed, &pending, &warnings, &attention, &stopped, &groups); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -2238,6 +2242,8 @@ func (s *Server) handleDashboardStats(w http.ResponseWriter, r *http.Request) {
 		"total":          total,
 		"synced":         synced,
 		"failed":         failed,
+		"attention":      attention,
+		"stopped":        stopped,
 		"pending":        pending,
 		"groups":         groups,
 		"stagingBytes":   stagingBytes,

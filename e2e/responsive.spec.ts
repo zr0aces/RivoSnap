@@ -51,11 +51,11 @@ for (const [dataset, data] of Object.entries({ normal, stress })) {
         await expect(page.locator(ready).first()).toBeVisible();
         if (auth === "owner") {
           if (width > 820) {
-            await expect(page.locator(".navBadge")).toHaveText("2");
+            await expect(page.locator(".navBadge")).toHaveText("1");
             await expect(page.locator(".healthMiniRow").first()).toBeVisible();
           } else {
             await expect(page.locator("#more-nav-status")).toContainText(
-              "Upload queue: 1 failed, 1 pending; System health: Needs attention",
+              "Upload queue: 1 needs attention, 1 in progress; System health: Needs attention",
             );
           }
         } else {

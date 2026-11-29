@@ -38,7 +38,7 @@ import {
   ArrowUpRight,
 } from "lucide-react";
 import { Button } from "../../../packages/ui/button";
-import { api, ApiError, query, labels, type Stats } from "./data";
+import { api, ApiError, query, labels, needAttention, type Stats } from "./data";
 import {
   AlbumsView,
   Dashboard,
@@ -110,13 +110,16 @@ type HealthQuery = UseQueryResult<Record<string, string | boolean>>;
 
 function summarizeQueue(stats?: Stats) {
   if (!stats) return { count: 0, text: "", active: false };
-  const { failed, pending } = stats;
-  const count = failed + pending;
-  if (count <= 0) return { count: 0, text: "", active: false };
+  const { attention, pending } = stats;
   const parts: string[] = [];
-  if (failed > 0) parts.push(`${failed} failed`);
-  if (pending > 0) parts.push(`${pending} pending`);
-  return { count, text: parts.join(", "), active: true };
+  if (attention > 0)
+    parts.push(needAttention(attention));
+  if (pending > 0) parts.push(`${pending} in progress`);
+  return {
+    count: attention,
+    text: parts.join(", "),
+    active: attention > 0,
+  };
 }
 
 function summarizeHealth(q: HealthQuery) {
@@ -726,7 +729,7 @@ function App() {
     qc.clear();
     location.assign("/");
   };
-  const attentionCount = (stats?.failed ?? 0) + (stats?.pending ?? 0);
+  const queueSummary = summarizeQueue(stats);
 
   return (
     <div className="shell">
@@ -749,8 +752,15 @@ function App() {
                     <NavLink end key={k} to={to}>
                       <Icon size={17} />
                       <span>{labels[k]}</span>
-                      {k === "jobs" && attentionCount > 0 && (
-                        <span className="navBadge">{attentionCount}</span>
+                      {k === "jobs" && queueSummary.count > 0 && (
+                        <>
+                          <span className="navBadge" aria-hidden="true">
+                            {queueSummary.count > 99 ? "99+" : queueSummary.count}
+                          </span>
+                          <span className="navBadgeLabel srOnly">
+                            {needAttention(queueSummary.count)}
+                          </span>
+                        </>
                       )}
                     </NavLink>
                   ))}

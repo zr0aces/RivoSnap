@@ -48,6 +48,11 @@ export async function api<T>(
   if (!isJson) throw Error("Unexpected response.");
   return data;
 }
+// "1 needs attention", "2 items need attention", matching the queue counts.
+export function needAttention(n: number, noun = "") {
+  const subject = noun ? ` ${noun}${n === 1 ? "" : "s"}` : "";
+  return `${n}${subject} ${n === 1 ? "needs" : "need"} attention`;
+}
 export const query = <T>(p: string, enabled = true) =>
   useQuery<T>({
     queryKey: [p],
@@ -97,6 +102,8 @@ export interface Stats {
   total: number;
   synced: number;
   failed: number;
+  attention: number;
+  stopped: number;
   pending: number;
   groups: number;
   google: string;

@@ -937,6 +937,30 @@ code {
   border-left: 3px solid var(--signal-err);
 }
 
+.queueRow.stopped {
+  border-left: 3px dashed var(--input-border);
+  background: color-mix(in srgb, var(--surface) 58%, var(--bg));
+  color: var(--ink-muted);
+}
+
+.queueRow.stopped b {
+  font-weight: 560;
+}
+
+.queueRow.stopped .queueThumb {
+  filter: grayscale(0.45);
+  opacity: 0.72;
+}
+
+.queueRow.stopped .queueIssue,
+.queueRow.stopped .queueIssueCode {
+  color: var(--ink-muted);
+}
+
+.queueRow.stopped .queueActions:empty {
+  display: none;
+}
+
 .queueThumbBtn {
   padding: 0;
   border: 0;

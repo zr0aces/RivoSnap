@@ -37,7 +37,7 @@ Security changes require fresh verification and sign out all sessions. Keep an i
 
 | When you want to… | What to do |
 |---|---|
-| Check that collection is working | Open **Dashboard** for synced, pending and failed counts and storage warnings. If work stops progressing, check **System health** in the sidebar (or tap **Health** in the mobile top bar / **More → System health**) to verify Database, Redis, Worker and Disk. |
+| Check that collection is working | Open **Dashboard** for synced, in-progress (`pending`), need-attention (`attention`) and stopped counts, plus storage warnings. The **Upload queue** badge (and mobile **More** dot) lights only when items need attention or system health is degraded. If work stops progressing, check **System health** in the sidebar (or tap **Health** in the mobile top bar / **More → System health**) to verify Database, Redis, Worker and Disk. |
 | Pause or resume a group | In **LINE groups**, select **Pause collection** or **Enable collection**. Pausing stops new ingestion; it does not cancel accepted uploads or delete photos. Photos sent while paused are not backfilled. |
 | Refresh a renamed LINE group | In **LINE groups**, select **Refresh name** on the group card. RivoSnap fetches the latest group title from LINE and updates the mapped app-created Google Photos album title (`LINE - {Group Name}`). |
 | Find a photo | Use **Albums** to browse by group or **Gallery** to filter by group, date or upload status. Open a thumbnail for the larger view. Dates use Bangkok time. |
@@ -48,8 +48,8 @@ Security changes require fresh verification and sign out all sessions. Keep an i
 
 1. **No queue entry and no gallery image:** confirm the group was enabled **before** the photo was sent. Check webhook verification and send one new test image.
 2. **RETRY_PENDING:** wait for the scheduled retry. **FAILED:** read the error, fix its cause, then select **Retry upload**. Retry upload starts a fresh retry schedule. A RETRY_PENDING item retries automatically for about 6 hours at most before it becomes FAILED. A full album will not roll over to a second album automatically.
-3. **NEEDS_REVIEW:** Google may already have created the photo. Select **Reconcile with Google** to search the mapped album without uploading again. Do not resend the photo merely to clear this state.
-4. **UNRECOVERABLE:** read the reason. If LINE content expired, send a new copy. If the format or size was rejected, send a supported image within the configured limit rather than retrying the rejected file.
+3. **NEEDS_REVIEW:** Google may already have created the photo. Open the thumbnail preview to inspect or download the staged original, and compare the expected filename (`line-{id}.{ext}`) with the mapped album in Google Photos. Select **Reconcile with Google** to search the mapped album without uploading again, or select **Dismiss** (and **Confirm dismiss**) to stop future reconciliation and discard any staged original without deleting anything from Google. Do not resend the photo merely to clear this state.
+4. **UNRECOVERABLE / Stopped:** read the reason. Rows with no remaining action stay in the queue muted as **Stopped** and do not raise the attention badge or banner. If an expired staged original is still retained past the review deadline, it remains counted under attention until you select **Discard expired original**. If LINE content expired, send a new copy. If the format or size was rejected, send a supported image within the configured limit rather than retrying the rejected file.
 5. **Disk warning:** resolve stalled uploads or ask the administrator to expand storage. **Discard expired original** is irreversible: if Google has no copy, the photo may be lost. Do not use discard as a retry step.
 
 For expired LINE content, uncertain album creation, proxy errors or recovery procedures, use [Troubleshooting](TROUBLESHOOTING.md). Never include passwords, setup keys or provider tokens in a support request.

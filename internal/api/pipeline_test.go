@@ -1420,17 +1420,134 @@ func TestDashboardStatsDatabaseErrorIs500(t *testing.T) {
 
 func TestDashboardStatsCounts(t *testing.T) {
 	srv := integrationServer(t)
-	rec := apiRequest(srv.handler, "GET", "/api/v1/dashboard/stats", "", srv.session)
-	if rec.Code != 200 {
-		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	stats := func() map[string]int {
+		t.Helper()
+		rec := apiRequest(srv.handler, "GET", "/api/v1/dashboard/stats", "", srv.session)
+		if rec.Code != 200 {
+			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+		var raw map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+			t.Fatal(err)
+		}
+		out := make(map[string]int)
+		for _, k := range []string{"total", "synced", "failed", "attention", "stopped", "pending", "warnings"} {
+			v, ok := raw[k].(float64)
+			if !ok {
+				t.Fatalf("missing or non-numeric %q in %v", k, raw)
+			}
+			out[k] = int(v)
+		}
+		if out["attention"]+out["stopped"] != out["failed"] {
+			t.Fatalf("attention (%d) + stopped (%d) != failed (%d)", out["attention"], out["stopped"], out["failed"])
+		}
+		return out
 	}
-	var out map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+	assertStats := func(want map[string]int) {
+		t.Helper()
+		got := stats()
+		for k, w := range want {
+			if got[k] != w {
+				t.Fatalf("stats[%s] = %d, want %d (full: %v)", k, got[k], w, got)
+			}
+		}
+	}
+
+	assertStats(map[string]int{"total": 0, "synced": 0, "failed": 0, "attention": 0, "stopped": 0, "pending": 0, "warnings": 0})
+
+	// Configure a 7-day failed review deadline so before- and after-deadline cases are tested deterministically.
+	if rec := apiRequest(srv.handler, "PATCH", "/api/v1/settings", `{"failedDays":7}`, srv.session); rec.Code != 200 {
+		t.Fatalf("PATCH settings: %d %s", rec.Code, rec.Body.String())
+	}
+
+	groupID := "stats-" + uuid.NewString()
+	if _, err := srv.db.Pool.Exec(srv.ctx, `INSERT INTO "LineGroup" ("id", "lineGroupId", "enabled", "membershipAt", "lastEventAt", "updatedAt") VALUES ($1, $2, true, NOW(), NOW(), NOW())`, uuid.NewString(), groupID); err != nil {
 		t.Fatal(err)
 	}
-	if out["total"] != float64(0) || out["failed"] != float64(0) || out["pending"] != float64(0) {
-		t.Fatalf("unexpected stats on empty db: %v", out)
+	const day = 24 * time.Hour
+	seed := func(status string, staged bool, age time.Duration) string {
+		id := uuid.NewString()
+		var sp *string
+		if staged {
+			p := "/data/staging/" + id
+			sp = &p
+		}
+		var mediaID *string
+		if status == "SYNCED" {
+			m := "media-" + id
+			mediaID = &m
+		}
+		created := time.Now().UTC().Add(-age)
+		if _, err := srv.db.Pool.Exec(
+			srv.ctx,
+			`INSERT INTO "Image" ("id", "lineGroupId", "channelId", "lineMessageId", "lineEventTimestamp", "uploadStatus", "stagingPath", "googleMediaItemId", "createdAt", "updatedAt") VALUES ($1, $2, 'channel', $3, $4, $5::"UploadState", $6, $7, $4, $4)`,
+			id, groupID, uuid.NewString(), created, status, sp, mediaID,
+		); err != nil {
+			t.Fatalf("seed %s: %v", status, err)
+		}
+		return id
 	}
+
+	// Default failedDays is 7. Verify each state bucket:
+	// - SYNCED -> synced
+	// - STAGED, RETRY_PENDING (with staging) -> pending only, never attention
+	// - FAILED, NEEDS_REVIEW (with and without staging) -> attention
+	// - UNRECOVERABLE without staging, or staged before 7d deadline -> stopped
+	// - UNRECOVERABLE staged past 7d deadline -> attention (discardable)
+	seed("SYNCED", false, day)
+	seed("STAGED", true, day)
+	seed("RETRY_PENDING", true, 6*day+2*time.Hour) // past warnCutoff (6d), still pending only
+	failedID := seed("FAILED", false, day)
+	reviewStagedID := seed("NEEDS_REVIEW", true, day)
+	reviewUnstagedID := seed("NEEDS_REVIEW", false, day)
+	seed("UNRECOVERABLE", false, day)                  // unstaged -> stopped
+	seed("UNRECOVERABLE", true, 2*day)                 // staged before deadline -> stopped
+	unrecExpiredID := seed("UNRECOVERABLE", true, 8*day) // staged past deadline -> attention
+
+	assertStats(map[string]int{
+		"total":     9,
+		"synced":    1,
+		"pending":   2,
+		"failed":    6,
+		"attention": 4,
+		"stopped":   2,
+		"warnings":  2, // RETRY_PENDING (6d2h) + UNRECOVERABLE (8d)
+	})
+
+	// Clear the non-review attention items first so dismissing the last review row brings attention to 0.
+	if _, err := srv.db.Pool.Exec(srv.ctx, `DELETE FROM "Image" WHERE id IN ($1, $2)`, failedID, unrecExpiredID); err != nil {
+		t.Fatal(err)
+	}
+	assertStats(map[string]int{
+		"total":     7,
+		"synced":    1,
+		"pending":   2,
+		"failed":    4,
+		"attention": 2,
+		"stopped":   2,
+	})
+
+	for i, id := range []string{reviewStagedID, reviewUnstagedID} {
+		rec := apiRequest(srv.handler, "POST", "/api/v1/jobs/"+id+"/dismiss", `{"confirmation":"Dismiss uncertain upload"}`, srv.session)
+		if rec.Code != 200 {
+			t.Fatalf("dismiss %d (%s): %d %s", i, id, rec.Code, rec.Body.String())
+		}
+	}
+	assertStats(map[string]int{
+		"total":     7,
+		"synced":    1,
+		"pending":   2,
+		"failed":    4,
+		"attention": 0,
+		"stopped":   4,
+	})
+
+	// An empty staging path means no original, as in handleDiscardJob and hasStaging: stopped, not attention.
+	emptyStagedID := seed("UNRECOVERABLE", true, 8*day)
+	if _, err := srv.db.Pool.Exec(srv.ctx, `UPDATE "Image" SET "stagingPath" = '' WHERE id = $1`, emptyStagedID); err != nil {
+		t.Fatal(err)
+	}
+	assertStats(map[string]int{"failed": 5, "attention": 0, "stopped": 5})
 }
 
 func TestGoogleCallbackBadStateRedirectsToSettings(t *testing.T) {

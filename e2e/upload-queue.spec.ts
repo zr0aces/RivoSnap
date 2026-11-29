@@ -224,3 +224,125 @@ test("a rejected dismissal surfaces the server message and keeps the row", async
   await expect(rowFor(page, "review-a")).toHaveCount(1);
   expect(posts).toHaveLength(1);
 });
+
+test("dismissing the last attention item clears the nav badge and dashboard banner while stopped row stays muted", async ({
+  page,
+}) => {
+  const queue = {
+    rows: [
+      row("review-a"),
+      row("expired-unrec", {
+        uploadStatus: "UNRECOVERABLE",
+        hasStaging: true,
+        createdAt: "2020-01-01T00:00:00Z",
+        lastError: "Expired staged unrecoverable.",
+      }),
+    ],
+  };
+  await mockApi(page, { ...normal, jobs: queue.rows });
+  await serveQueue(page, queue);
+  await page.route("**/api/v1/dashboard/stats", (route) => {
+    // shortcut: skips the server's discard-deadline check because every fixture row is past it
+    // (2020 createdAt); TestDashboardStatsCounts covers the real rule.
+    const attention = queue.rows.filter(
+      (r) =>
+        r.uploadStatus === "NEEDS_REVIEW" ||
+        r.uploadStatus === "FAILED" ||
+        (r.uploadStatus === "UNRECOVERABLE" && r.hasStaging),
+    ).length;
+    const stopped = queue.rows.length - attention;
+    return route.fulfill({
+      json: {
+        ...normal.stats,
+        failed: queue.rows.length,
+        attention,
+        stopped,
+        pending: 1,
+        warnings: 0,
+        diskPressure: false,
+      },
+    });
+  });
+  await page.route(/\/api\/v1\/jobs\/[^/]+\/(dismiss|discard)$/, (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const id = path.split("/")[4];
+    queue.rows = queue.rows.map((r) =>
+      r.id === id
+        ? {
+            ...r,
+            uploadStatus: "UNRECOVERABLE",
+            hasStaging: false,
+            lastError: path.endsWith("/dismiss")
+              ? "Owner dismissed uncertain upload."
+              : "Owner discarded the expired staged original.",
+          }
+        : r,
+    );
+    return route.fulfill({ json: { ok: true } });
+  });
+
+  await page.goto("/");
+  await expect(page.getByRole("alert")).toContainText("2 items need attention.");
+  await expect(page.locator(".navBadge")).toHaveText("2");
+  await expect(page.locator(".navBadgeLabel")).toHaveText("2 need attention");
+  await expect(page.getByRole("link", { name: /Upload queue.*2 need attention/ })).toBeVisible();
+
+  await page.getByRole("link", { name: "Review queue →" }).click();
+  await expect(page).toHaveURL(/\/jobs$/);
+
+  // Staged UNRECOVERABLE past its deadline is actionable (attention) and offers discard.
+  const expiredRow = page.locator("article.queueRow").filter({ hasText: "Expired staged unrecoverable." });
+  await expect(expiredRow).not.toHaveClass(/\bstopped\b/);
+  await expect(expiredRow.locator(".pill")).toHaveText("UNRECOVERABLE");
+  await expiredRow.getByRole("button", { name: "Discard expired original" }).click();
+  await expiredRow.getByRole("button", { name: "Confirm discard" }).click();
+
+  await expect(page.locator(".navBadge")).toHaveText("1");
+  await expect(page.locator(".navBadgeLabel")).toHaveText("1 needs attention");
+
+  // Dismiss the last review item: it stays in the list as a muted Stopped row without actions.
+  const reviewRow = page.locator("article.queueRow").filter({ hasText: "Upload needs review." });
+  await reviewRow.getByRole("button", { name: "Dismiss", exact: true }).click();
+  await reviewRow.getByRole("button", { name: "Confirm dismiss" }).click();
+
+  await expect(page.locator(".navBadge")).toHaveCount(0);
+  const stoppedRows = page.locator("article.queueRow.stopped");
+  await expect(stoppedRows).toHaveCount(2);
+  for (const r of await stoppedRows.all()) {
+    await expect(r.locator(".pill")).toHaveText("Stopped");
+    await expect(r.locator(".queueActions button")).toHaveCount(0);
+  }
+
+  // Returning to Dashboard shows no alert banner and reports "In progress" + "2 stopped".
+  await page.getByRole("link", { name: "Dashboard" }).click();
+  await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  const stagingCard = page.locator(".railNode").nth(1);
+  await expect(stagingCard).toContainText("In progress");
+  await expect(stagingCard).toContainText("2 stopped");
+});
+
+test("desktop badge caps at 99+ with exact screen-reader count, singular text, and hides for pending-only queue", async ({
+  page,
+}) => {
+  await mockApi(page, normal);
+  let stats = { ...normal.stats, failed: 142, attention: 140, stopped: 2, pending: 3 };
+  await page.route("**/api/v1/dashboard/stats", (route) => route.fulfill({ json: stats }));
+
+  await page.goto("/");
+  const badge = page.locator(".navBadge");
+  await expect(badge).toHaveText("99+");
+  await expect(page.locator(".navBadgeLabel")).toHaveText("140 need attention");
+  await expect(badge).toHaveAttribute("aria-hidden", "true");
+
+  stats = { ...normal.stats, failed: 3, attention: 1, stopped: 2, pending: 3, warnings: 0 };
+  await page.reload();
+  await expect(page.getByRole("alert")).toHaveText(/1 item needs attention\./);
+  await expect(page.locator(".railNode").nth(1)).toContainText("1 needs attention · 2 stopped");
+  await expect(page.locator(".navBadgeLabel")).toHaveText("1 needs attention");
+
+  stats = { ...normal.stats, failed: 2, attention: 0, stopped: 2, pending: 3, warnings: 0 };
+  await page.reload();
+  await expect(page.locator(".navBadge")).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
