@@ -78,7 +78,7 @@ for (const [width, height] of [
   });
 }
 
-test("phone queue separates recovery from discard and cancel sends no write", async ({
+test("phone queue separates recovery from dismissal and cancel sends no write", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 320, height: 568 });
@@ -92,9 +92,11 @@ test("phone queue separates recovery from discard and cancel sends no write", as
   const thumb = await box(row.locator(".queueThumb"));
   const summary = await box(row.locator(".queueSummary b"));
   expect(summary.x).toBeGreaterThanOrEqual(thumb.x + thumb.width);
-  const discard = row.getByRole("button", { name: "Discard expired original" });
-  await discard.click();
-  for (const name of ["Reconcile with Google", "Confirm discard", "Cancel"]) {
+  // Review rows offer Dismiss, not a second destructive discard.
+  await expect(row.getByRole("button", { name: "Discard expired original" })).toHaveCount(0);
+  const dismiss = row.getByRole("button", { name: "Dismiss", exact: true });
+  await dismiss.click();
+  for (const name of ["Reconcile with Google", "Confirm dismiss", "Cancel"]) {
     const button = row.getByRole("button", { name });
     await button.click({ trial: true });
     const target = await box(button),
@@ -106,6 +108,6 @@ test("phone queue separates recovery from discard and cancel sends no write", as
     expect(target.x + target.width).toBeLessThanOrEqual(outer.x + outer.width);
   }
   await row.getByRole("button", { name: "Cancel" }).click();
-  await expect(discard).toBeVisible();
+  await expect(dismiss).toBeVisible();
   expect(writes).toEqual([]);
 });

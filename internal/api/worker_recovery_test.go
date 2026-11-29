@@ -41,6 +41,7 @@ type fakeProviders struct {
 	batchCreates  int
 	searches      int
 	created       []string // filenames accepted by batchCreate, returned by mediaItems:search
+	calls         []string // "METHOD host/path" for every provider request, in order
 	// beforeSend runs before the request is sent; cancelling its context stops the request.
 	beforeSend func(req *http.Request)
 	// afterServe runs after the provider has acted; cancelling here loses the response.
@@ -50,6 +51,9 @@ type fakeProviders struct {
 // RoundTrip behaves like a real transport: a request whose context ended is never sent,
 // and one that ends in flight loses its response while the provider may already have acted.
 func (f *fakeProviders) RoundTrip(req *http.Request) (*http.Response, error) {
+	f.mu.Lock()
+	f.calls = append(f.calls, req.Method+" "+req.URL.Host+req.URL.Path)
+	f.mu.Unlock()
 	if f.beforeSend != nil {
 		f.beforeSend(req)
 	}
@@ -128,6 +132,25 @@ func (f *fakeProviders) photos(req *http.Request) (*http.Response, error) {
 		return jsonResponse(200, map[string]any{"mediaItems": items}), nil
 	}
 	return nil, fmt.Errorf("unexpected Google request %s %s", req.Method, path)
+}
+
+// callsWith returns the logged requests whose method and path start with prefix.
+func (f *fakeProviders) callsWith(prefix string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, c := range f.calls {
+		if strings.HasPrefix(c, prefix) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (f *fakeProviders) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.calls)
 }
 
 func (f *fakeProviders) counts() (lineDownloads, albumCreates, uploads, batchCreates int) {
@@ -922,5 +945,28 @@ func TestRetryOutboxRowSurvivesShutdown(t *testing.T) {
 	}
 	if st := r.row(t); st.status != "RETRY_PENDING" {
 		t.Fatalf("expected RETRY_PENDING, got %+v", st)
+	}
+}
+
+func TestNeedsReviewRetryRemainsReconcileOnly(t *testing.T) {
+	srv := integrationServer(t)
+	r := attachRecovery(t, srv, "NEEDS_REVIEW", true)
+
+	rec := apiRequest(srv.handler, "POST", "/api/v1/jobs/"+r.imageID+"/retry", "", srv.session)
+	if rec.Code != 200 {
+		t.Fatalf("reconcile retry: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if st := r.row(t); st.status != "NEEDS_REVIEW" {
+		t.Fatalf("retry must keep NEEDS_REVIEW, got %+v", st)
+	}
+	if n := r.countOutbox(t, "RECONCILE"); n != 1 {
+		t.Fatalf("expected 1 RECONCILE outbox row, got %d", n)
+	}
+	r.runNext(t, "RECONCILE")
+	if st := r.row(t); st.status != "NEEDS_REVIEW" {
+		t.Fatalf("reconcile with zero matches must stay NEEDS_REVIEW, got %+v", st)
+	}
+	if r.fake.uploads != 0 || r.fake.batchCreates != 0 {
+		t.Fatalf("reconcile must never upload or create media: uploads=%d creates=%d", r.fake.uploads, r.fake.batchCreates)
 	}
 }

@@ -58,29 +58,6 @@ type ImageRow struct {
 	ThumbnailPath     *string
 }
 
-func Filename(i ImageRow) string {
-	ext := ""
-	if i.MimeType != nil {
-		parts := strings.Split(*i.MimeType, "/")
-		if len(parts) == 2 {
-			sub := parts[1]
-			if sub == "quicktime" {
-				ext = "mov"
-			} else {
-				ext = sub
-			}
-		}
-	}
-	if ext == "" {
-		if i.MediaType == "VIDEO" {
-			ext = "mp4"
-		} else {
-			ext = "jpg"
-		}
-	}
-	return "line-" + i.ID + "." + ext
-}
-
 func (p *Processor) ResolveAlbum(ctx context.Context, g LineGroupRow, token string) (string, error) {
 	if g.GoogleAlbumID != nil && *g.GoogleAlbumID != "" {
 		return *g.GoogleAlbumID, nil
@@ -377,7 +354,7 @@ func (p *Processor) ProcessEvent(ctx context.Context, outboxID string) error {
 				if err != nil {
 					return err
 				}
-				m, err = google.Reconcile(ctx, *g.GoogleAlbumID, Filename(i), tok)
+				m, err = google.Reconcile(ctx, *g.GoogleAlbumID, model.ExpectedFilename(i.ID, i.MediaType, i.MimeType), tok)
 				if err != nil {
 					return err
 				}
@@ -564,13 +541,15 @@ func (p *Processor) ProcessEvent(ctx context.Context, outboxID string) error {
 				if err := moveState(model.StateCreatingMedia); err != nil {
 					return err
 				}
-				m, createErr := google.CreateMedia(ctx, albumID, uploadTok, Filename(i), tok)
+				// Computed after staging, so i.MimeType is final for this run.
+				expectedName := model.ExpectedFilename(i.ID, i.MediaType, i.MimeType)
+				m, createErr := google.CreateMedia(ctx, albumID, uploadTok, expectedName, tok)
 				if createErr != nil {
 					var gf *model.Fault
 					if errors.As(createErr, &gf) && definitiveGoogleFaultRe.MatchString(gf.Code) {
 						return createErr
 					}
-					rec, _ := google.Reconcile(ctx, albumID, Filename(i), tok)
+					rec, _ := google.Reconcile(ctx, albumID, expectedName, tok)
 					if rec == nil {
 						return model.NewFault("MEDIA_UNCERTAIN", "Creation not confirmed. Retry only reconciles the album.", false, 0)
 					}
@@ -672,15 +651,45 @@ func (p *Processor) ProcessEvent(ctx context.Context, outboxID string) error {
 		return err
 	}
 	defer tx.Rollback(pctx)
-	if _, err := tx.Exec(
+	cmd, err := tx.Exec(
 		pctx,
 		`UPDATE "Image"
 		 SET "uploadStatus" = $1::"UploadState", "lastError" = $2, "errorCode" = $3,
 		     "stagingPath" = COALESCE($6, "stagingPath"), "updatedAt" = NOW()
 		 WHERE id = $4 AND "uploadStatus" = $5::"UploadState"`,
 		string(next), f.Message, f.Code, id, string(i.UploadStatus), quarantinePath,
-	); err != nil {
+	)
+	if err != nil {
 		return err
+	}
+	if cmd.RowsAffected() == 0 {
+		// An owner action moved the row while this attempt ran, for example a dismissal that wins
+		// over a late reconcile. Record the attempt as abandoned instead of the outcome that was
+		// not applied. A terminal row acknowledges the event below; otherwise the error retries it.
+		if err := tx.Rollback(pctx); err != nil {
+			return err
+		}
+		if _, err := p.DB.Pool.Exec(
+			pctx,
+			`UPDATE "UploadAttempt"
+			 SET "status" = 'ABANDONED', "errorCode" = 'STATE_CHANGED',
+			     "errorMessage" = 'Image state changed by an owner action before this attempt finished.', "completedAt" = NOW()
+			 WHERE id = $1 AND "completedAt" IS NULL`,
+			attemptID,
+		); err != nil {
+			return err
+		}
+		// An owner stop (dismiss or expired discard) is the expected winner of this race. Acknowledge
+		// the event instead of exiting the worker, using the same terminal rule as the top of ProcessEvent.
+		var curStatus string
+		if err := p.DB.Pool.QueryRow(pctx, `SELECT "uploadStatus"::text FROM "Image" WHERE id = $1`, id).Scan(&curStatus); err != nil {
+			return err
+		}
+		cur := model.State(curStatus)
+		if model.IsTerminal(cur) && !(eventType == "RECONCILE" && cur == model.StateNeedsReview) {
+			return deleteOutbox()
+		}
+		return errors.New("concurrent state change")
 	}
 	if _, err := tx.Exec(
 		pctx,

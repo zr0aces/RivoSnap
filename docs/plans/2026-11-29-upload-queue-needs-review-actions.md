@@ -1,0 +1,46 @@
+# Upload Queue: resolving and inspecting uncertain uploads
+
+**Status:** 2026-11-29 — Implemented and verified except WebKit e2e. Review round 2 fixes applied: expired discard keeps `ALBUM_REVIEW` so album repair is not blocked; lost worker CAS to an owner stop acknowledges the outbox row; shared confirmation helper; unique queue thumbnail names. Passed: `rtk go vet ./...`; `rtk go test ./...` (75 passed in 14 packages); `rtk proxy bash scripts/test-integration.sh` against disposable Postgres/Redis (all packages ok, one pre-existing ffmpeg-gated SKIP, `TestShortVideoThumbnailFallsBackToFirstFrame`); `corepack pnpm typecheck`; `corepack pnpm build`; `corepack pnpm e2e --project=chromium` (275 passed, 2 pre-existing environment-gated skips). Not run: WebKit e2e. This sandbox has no root and lacks GTK4/GStreamer system libraries, so WebKit fails at browser launch before any app code runs. Chromium ran with user-space copies of its system libraries, not a system change. Still needed: WebKit e2e on a host with its dependencies. Production containers were not touched.
+
+## Goal
+
+Let the owner inspect an uncertain Google Photos upload, look it up again, or explicitly stop recovery. Stopping recovery is not evidence that Google did or did not create the item.
+
+## Recovery contract
+
+- **Reconcile:** ~~Force re-upload after confirmation~~ Keep `POST /api/v1/jobs/{id}/retry` unchanged. For `NEEDS_REVIEW`, it queues only `RECONCILE`; only a unique filename match with a Google media ID can become `SYNCED`. Zero or multiple matches stay under review. Do not introduce a retry mode, a `PROCESS` event, artificial failed attempts or a retry-budget reset for uncertain writes. Ordinary `FAILED` retry remains unchanged. See [architecture](../ARCHITECTURE.md) and `Processor.ProcessEvent` in `internal/worker/worker.go`.
+- **Dismiss:** Add owner-only `POST /api/v1/jobs/{id}/dismiss` for `NEEDS_REVIEW` at any age, with or without a staged original. Require the exact JSON confirmation `{"confirmation":"Dismiss uncertain upload"}`. Apply the normal browser write protections and bounded body reader. The confirmation screen must say this stops future reconciliation, permanently discards any staged original, and does not delete anything from Google. Offer download before confirmation when staging is recorded. Cancel sends no request.
+- **Discard expired original:** Keep the existing endpoint, exact confirmation and server-side eligibility checks (staging present, stopped state, deadline from ingestion). If the state is `NEEDS_REVIEW`, discard now also ends reconciliation; say so before confirming. The existing `FAILED` and `UNRECOVERABLE` behaviors do not change. In the queue, offer Dismiss for review rows rather than showing two equivalent destructive buttons; existing discard clients remain supported.
+- **Result:** Add only `NEEDS_REVIEW → UNRECOVERABLE` to the model edges. A resolved row remains visible in the default jobs list as stopped, not synced. Record an owner-action explanation instead of presenting stale lookup errors as the current reason.
+
+## Transaction and concurrency
+
+Reuse the discard transaction pattern in `internal/api/server.go`. Lock the image row in the transaction before deciding eligibility (or compare-and-set on both state and the observed nullable staging path). On success, update the state and clear the path; insert exactly one audit entry identifying action and target. Insert one `DISCARD` event only if there was a recorded original. Commit before acknowledging; the worker, not the handler, removes the UUID-derived file. Never call Google or unlink a file in this transaction.
+
+Missing IDs return 404; malformed IDs or invalid confirmation return 400. Reject ineligible state/retention and stale actions without changes. A repeated dismissal cannot enqueue another deletion. If a reconcile worker adopts a unique match first, a stale dismissal must not clear the synced original. If dismissal wins, a queued or in-flight reconcile must not restore the row, set a Google ID, or schedule another upload. Preserve the worker's expected-state predicates and terminal-state check. A failed audit or outbox write must roll back the entire action.
+
+## Inspection
+
+- Extend the jobs response from `handleListImages` with `expectedFilename` and nullable `group.googleAlbumId`. ~~Use the same `worker.Filename` computation (image UUID, media type, MIME) as upload and reconciliation.~~ Use `model.ExpectedFilename` (image UUID, media type, MIME), shared by the API and worker for upload and reconciliation. ~~Read googleAlbumTitle from LineGroup~~ The join has a current album ID and a LINE display name, not a stored Google album title. Label these separately; if unmapped, say no album is currently mapped. No provider call, migration or historical destination claim.
+- In `apps/web/src/photos.tsx`, use the existing selected-ID and `Lightbox` flow, not a second drawer. Give queue thumbnail buttons accessible names. When neither staged nor remote content is recorded, show an unavailable state rather than opening broken media. Handle missing content in the viewer too, including when navigating between rows. Use the existing authenticated `/api/v1/images/{id}/content` route and a same-origin download link with the `download` attribute for staged originals. Do not expose filesystem paths or change thumbnail inspection safeguards.
+- Bind pending confirmation to both item and action; clear it if the row disappears or loses eligibility. Disable duplicate submissions while busy, surface server failures and refresh the list on success.
+
+## Task list
+
+- [x] Implement the model edge and transactional dismissal/expired-discard behavior above. Register dismissal alongside the authenticated jobs routes and in the OpenAPI paths in `internal/api/server.go`; update [architecture](../ARCHITECTURE.md) to distinguish any-age explicit dismissal from expired-original discard.
+- [x] Extend the jobs projection and web types in `apps/web/src/data.ts`; leave gallery pagination, numbering and existing response fields compatible. Implement the queue actions, inspection hints, viewer and download behavior.
+- [x] In model and disposable API/worker tests, verify reconcile with one, zero and multiple matches (no create calls); dismissal with and without staging; expired discard versus an unexpired rejection; and unchanged ordinary failed retry. Assert image state, audit/outbox counts, bytes before and after worker processing, and no Google deletion.
+- [x] Exercise unauthorized and cross-origin writes, wrong/missing confirmation, unknown ID, repeated/stale actions, both reconcile/dismiss race orderings and transaction rollback. Rejected requests must preserve the original and must not emit an action audit or deletion event.
+- [x] Verify inspection metadata against actual upload filenames (including QuickTime and MIME fallback), null album mapping and unchanged gallery numbering. Add Playwright fixtures for keyboard preview/close, unavailable media, download target, cancel/no POST, confirmed dismissal payload, refresh and error handling.
+- [ ] Run `rtk go test ./...`, `rtk proxy bash scripts/test-integration.sh` against disposable services, `rtk proxy corepack pnpm typecheck`, `rtk proxy corepack pnpm build` and `rtk proxy corepack pnpm e2e` with local Chromium and WebKit per the [README](../../README.md). Record any skipped gates before claiming implementation passes.
+
+## Review fix record (2026-11-29)
+
+- Shared owner-stop transaction (`stopImage` in `internal/api/server.go`) serves dismissal and expired discard. Each handler keeps its own confirmation and eligibility rules. The row lock (`FOR UPDATE`) and the state/staging compare-and-set both guard the write.
+- Stale or ineligible rows answer 409 (`NOT_DISMISSIBLE`, `RETENTION`, `STALE_ACTION`), matching the existing discard endpoint. 404 is only for a missing ID. Neither path writes an audit or outbox row.
+- Both actions write the owner explanation to `lastError` and clear `errorCode`, except `ALBUM_REVIEW`. That marker stays so album repair can still count the parked row; discarding the last one must not block repair with `ALBUM_BUSY`. Expired discard previously left `errorCode` in place. Clearing other codes keeps stale lookup errors from being presented as the current reason.
+- The worker fault path checks the state compare-and-set. If an owner action moved the row, the attempt is recorded as `ABANDONED` (`STATE_CHANGED`) and the worker acknowledges the outbox row when the image is terminal (same rule as the top of `ProcessEvent`). A non-terminal lost write still returns an error. The attempt no longer records an outcome that was not applied.
+- `worker.Filename` was removed. Callers use `model.ExpectedFilename`, which upload, reconciliation, and the queue projection share. `MediaType` stays a string, since `model` has no such type.
+- Test fixture `failedDays` is 0 in the integration env. Owner-action tests set the production 7-day policy explicitly. QuickTime and MIME-less filenames are verified through reconcile, because a real QuickTime upload cannot pass the worker's inspection in this harness.
+- Gallery fixtures now record `googleMediaItemId` for SYNCED photos, matching the server. The phone-queue spec now expects Dismiss for review rows, as the plan requires.
+
