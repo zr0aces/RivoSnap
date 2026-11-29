@@ -1500,8 +1500,8 @@ func TestDashboardStatsCounts(t *testing.T) {
 	failedID := seed("FAILED", false, day)
 	reviewStagedID := seed("NEEDS_REVIEW", true, day)
 	reviewUnstagedID := seed("NEEDS_REVIEW", false, day)
-	seed("UNRECOVERABLE", false, day)                  // unstaged -> stopped
-	seed("UNRECOVERABLE", true, 2*day)                 // staged before deadline -> stopped
+	seed("UNRECOVERABLE", false, day)                    // unstaged -> stopped
+	seed("UNRECOVERABLE", true, 2*day)                   // staged before deadline -> stopped
 	unrecExpiredID := seed("UNRECOVERABLE", true, 8*day) // staged past deadline -> attention
 
 	assertStats(map[string]int{
